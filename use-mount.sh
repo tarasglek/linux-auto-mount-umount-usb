@@ -8,8 +8,8 @@ SCRIPT_DIR=$(dirname "$(realpath "$0")")
 
 usage()
 {
-    echo "Usage: $0 {add|remove} device_name (e.g. sdb1 or sdb)"
-    echo "       $0 uninstall"
+    echo "Usage: $0 {add|remove} device_name (e.g. sdb1 or sdb)" >&2
+    echo "       $0 uninstall" >&2
 }
 
 setup_instructions()
