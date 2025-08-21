@@ -14,7 +14,6 @@ usage()
 
 setup_instructions()
 {
-    SCRIPT_PATH=$(realpath "$0")
     cat <<EOF
 
 # FIRST-TIME SETUP REQUIRED - Run these commands to enable automatic mounting:
@@ -27,8 +26,8 @@ Description=Mount USB Drive on %i
 [Service]
 Type=oneshot
 RemainAfterExit=true
-ExecStart=${SCRIPT_PATH} add %i
-ExecStop=${SCRIPT_PATH} remove %i
+ExecStart=\$PWD/use-mount.sh add %i
+ExecStop=\$PWD/use-mount.sh remove %i
 SVC_EOF
 
 # 2. Add USB detection rules
