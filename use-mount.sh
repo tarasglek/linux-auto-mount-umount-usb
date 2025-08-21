@@ -19,7 +19,7 @@ setup_instructions()
     cat <<EOF
 
 # FIRST-TIME SETUP REQUIRED - Run these commands to enable automatic mounting:
-
+set -x
 # 1. Create the mounting service
 sudo tee /etc/systemd/system/usb-mount@.service >/dev/null <<SVC_EOF
 [Unit]
@@ -52,7 +52,7 @@ uninstall_instructions()
     cat <<EOF
 
 # COMPLETELY REMOVE AUTO-MOUNTING - Run these commands:
-
+set -x
 # 1. Remove systemd service
 sudo rm -f /etc/systemd/system/usb-mount@.service
 
@@ -124,6 +124,7 @@ do_mount()
     # File system type specific mount options
     if [[ ${ID_FS_TYPE} == "vfat" ]]; then
         OPTS+=",users,gid=100,umask=000,shortname=mixed,utf8=1,flush"
+        echo "${MOUNT_POINT}: Adding user mount options for vfat: ${OPTS}"
     fi
 
     if ! /bin/mount -o ${OPTS} ${DEVICE} ${MOUNT_POINT}; then
