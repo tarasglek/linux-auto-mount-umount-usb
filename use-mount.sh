@@ -8,8 +8,10 @@ SCRIPT_DIR=$(dirname "$(realpath "$0")")
 
 usage()
 {
-    echo "Usage: $0 {add|remove} device_name (e.g. sdb1 or sdb)" >&2
-    echo "       $0 uninstall" >&2
+    echo "Usage: $0" >&2
+    echo "       {add|remove}: device_name (e.g. sdb1 or sdb). This how udev calls us" >&2
+    echo "       uninstall: Prints commands to uninstall, pipe em into bash" >&2
+    echo "       <no arguments>: When called with no arguments, prints installation instructions to stdout, so one install via \`$0 | bash\`." >&2
 }
 
 setup_instructions()
