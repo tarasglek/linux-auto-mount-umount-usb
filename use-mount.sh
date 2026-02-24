@@ -1,10 +1,12 @@
 #!/bin/bash
+set -euo pipefail
 
 # Resolve script location
 SCRIPT_DIR=$(dirname "$(realpath "$0")")
 
-# This script is called from our systemd unit file to mount or unmount
-# a USB drive.
+# Host-side state: survives mount/unmount and lets us clean up safely
+STATE_DIR="/run/usb-mount"
+STATE_FILE=""
 
 usage()
 {
@@ -28,8 +30,9 @@ Description=Mount USB Drive on %i
 [Service]
 Type=oneshot
 RemainAfterExit=true
-ExecStart=\$PWD/use-mount.sh add %i
-ExecStop=\$PWD/use-mount.sh remove %i
+# IMPORTANT: set the absolute path to this script (systemd does NOT expand \$PWD)
+ExecStart=${SCRIPT_DIR}/$(basename "$0") add %i
+ExecStop=${SCRIPT_DIR}/$(basename "$0") remove %i
 SVC_EOF
 
 # 2. Add USB detection rules
@@ -83,21 +86,34 @@ ACTION=$1
 DEVBASE=$2
 DEVICE="/dev/${DEVBASE}"
 
+mkdir -p "${STATE_DIR}"
+STATE_FILE="${STATE_DIR}/${DEVBASE}.mountpoint"
+
 # See if this drive is already mounted, and if so where
-MOUNT_POINT=$(/bin/mount | /bin/grep "^${DEVICE} " | /usr/bin/awk '{ print $3 }')
+# Use /proc/mounts (more reliable than /etc/mtab)
+MOUNT_POINT=$(/bin/grep -E "^${DEVICE}[[:space:]]" /proc/mounts | /usr/bin/awk '{ print $2 }' || true)
+
+is_mountpoint_in_use() {
+    local mp="$1"
+    /bin/grep -qE "[[:space:]]${mp}[[:space:]]" /proc/mounts
+}
 
 do_mount()
 {
-    if [[ -n ${MOUNT_POINT} ]]; then
+    if [[ -n "${MOUNT_POINT}" ]]; then
         echo "Warning: ${DEVICE} is already mounted at ${MOUNT_POINT}"
         exit 1
     fi
 
     # Get info for this drive: $ID_FS_LABEL, $ID_FS_UUID, and $ID_FS_TYPE
-    eval $(/sbin/blkid -o udev ${DEVICE})
+    # If blkid fails (rare), bail cleanly.
+    if ! eval "$(/sbin/blkid -o udev "${DEVICE}")"; then
+        echo "Error: blkid failed for ${DEVICE}"
+        exit 1
+    fi
 
     # Figure out a mount point to use
-    if [[ -n "${ID_FS_LABEL}" ]]; then
+    if [[ -n "${ID_FS_LABEL:-}" ]]; then
         BASE_LABEL="${ID_FS_LABEL}"
     else
         BASE_LABEL="${DEVBASE}"
@@ -107,53 +123,79 @@ do_mount()
     SUFFIX=1
 
     # Find unique mount point name
-    while /bin/grep -q " /media/${LABEL} " /etc/mtab; do
+    while is_mountpoint_in_use "/media/${LABEL}"; do
         LABEL="${BASE_LABEL}-${SUFFIX}"
         ((SUFFIX++))
     done
 
     MOUNT_POINT="/media/${LABEL}"
-
     echo "Mount point: ${MOUNT_POINT}"
 
-    /bin/mkdir -p ${MOUNT_POINT}
+    /bin/mkdir -p "${MOUNT_POINT}"
 
     # Global mount options
     OPTS="rw,relatime"
 
     # File system type specific mount options
-    if [[ ${ID_FS_TYPE} == "vfat" ]]; then
+    if [[ "${ID_FS_TYPE:-}" == "vfat" ]]; then
         OPTS+=",users,gid=100,umask=000,shortname=mixed,utf8=1,flush"
         echo "${MOUNT_POINT}: Adding user mount options for vfat: ${OPTS}"
     fi
 
-    if ! /bin/mount -o ${OPTS} ${DEVICE} ${MOUNT_POINT}; then
+    if ! /bin/mount -o "${OPTS}" "${DEVICE}" "${MOUNT_POINT}"; then
         echo "Error mounting ${DEVICE} (status = $?)"
-        /bin/rmdir ${MOUNT_POINT}
+        /bin/rm -rf "${MOUNT_POINT}"
         exit 1
     fi
+
+    # Record where we mounted THIS DEVBASE (host-side, survives unmount)
+    echo "${MOUNT_POINT}" > "${STATE_FILE}"
 
     echo "**** Mounted ${DEVICE} at ${MOUNT_POINT} ****"
 }
 
+cleanup_stale_managed_mountpoint()
+{
+    # If we have a recorded mountpoint for this device, and it is NOT mounted,
+    # remove the directory even if it contains files (because those files are test leftovers).
+    if [[ -f "${STATE_FILE}" ]]; then
+        local mp
+        mp="$(cat "${STATE_FILE}" 2>/dev/null || true)"
+
+        # Only ever touch /media/* for safety
+        if [[ -n "${mp}" && "${mp}" == /media/* ]]; then
+            if ! is_mountpoint_in_use "${mp}"; then
+                if [[ -d "${mp}" ]]; then
+                    echo "**** Removing stale managed dir ${mp}"
+                    /bin/rm -rf "${mp}"
+                fi
+                /bin/rm -f "${STATE_FILE}"
+            fi
+        fi
+    fi
+}
+
 do_unmount()
 {
-    if [[ -z ${MOUNT_POINT} ]]; then
+    if [[ -z "${MOUNT_POINT}" ]]; then
         echo "Warning: ${DEVICE} is not mounted"
+        # Still cleanup stale directory we previously created for this device
+        cleanup_stale_managed_mountpoint
     else
-        /bin/umount -l ${DEVICE}
+        /bin/umount -l "${DEVICE}"
         echo "**** Unmounted ${DEVICE}"
+        # After unmount, remove the mountpoint directory we recorded for this device
+        cleanup_stale_managed_mountpoint
     fi
 
-    # Delete all empty dirs in /media that aren't being used as mount
-    # points. This is kind of overkill, but if the drive was unmounted
-    # prior to removal we no longer know its mount point, and we don't
-    # want to leave it orphaned...
+    # Also remove any empty orphan dirs in /media that aren't mounts
     for f in /media/* ; do
-        if [[ -n $(/usr/bin/find "$f" -maxdepth 0 -type d -empty) ]]; then
-            if ! /bin/grep -q " $f " /etc/mtab; then
-                echo "**** Removing mount point $f"
-                /bin/rmdir "$f"
+        [[ -d "$f" ]] || continue
+        if ! is_mountpoint_in_use "$f"; then
+            # If empty, remove
+            if /usr/bin/find "$f" -maxdepth 0 -type d -empty >/dev/null 2>&1; then
+                echo "**** Removing empty dir $f"
+                /bin/rmdir "$f" 2>/dev/null || true
             fi
         fi
     done
